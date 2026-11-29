@@ -8,7 +8,7 @@ def test_outlet_profile_and_cycle_times_saved_from_settings(
 ) -> None:
     before = client.get("/settings", headers=owner).json()
     assert before["outlet_name"] == "Gedklin Laundry"
-    assert before["wash_minutes_per_load"] == 60
+    assert before["wash_minutes_per_load"] == 45
 
     body = {
         "outlet_name": "  Gedklin Laundry Setia Budi ",
@@ -17,7 +17,6 @@ def test_outlet_profile_and_cycle_times_saved_from_settings(
         "wash_minutes_per_load": 45,
         "dry_minutes_per_load": 50,
         "iron_minutes_per_kg": 8,
-        "iron_minutes_per_pcs": 4,
     }
     res = client.put("/settings", json=body, headers=owner)
     assert res.status_code == 200, res.text

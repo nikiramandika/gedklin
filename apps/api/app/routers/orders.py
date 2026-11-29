@@ -34,7 +34,7 @@ from app.services import orders as order_service
 from app.services.app_settings import load_app_config
 from app.services.notifications import receipt_message, tracking_url
 from app.services.pricing import ItemRequest
-from app.services.queue import active_schedule, forecast_fields
+from app.services.queue import active_schedule
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 staff = require_roles(Role.CASHIER, Role.OWNER)
@@ -66,7 +66,9 @@ def quote_order(data: QuoteIn, db: Session = Depends(get_db), _: User = Depends(
         result = order_service.quote_order(db, to_requests(data.items), data.is_express)
     except order_service.OrderError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    return QuoteOut.model_validate(result, from_attributes=True)
+    out = QuoteOut.model_validate(result, from_attributes=True)
+    out.warning = order_service.express_warning(db, result)
+    return out
 
 
 @router.post("", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
@@ -99,8 +101,9 @@ def queue(db: Session = Depends(get_db), _: User = Depends(staff)) -> list[Order
         item.processing_hours = entry.processing_hours
         item.slack_hours = entry.slack_hours
         item.latest_start_at = entry.latest_start_at
-        for key, value in forecast_fields(entry).items():
-            setattr(item, key, value)
+        item.wait_hours = entry.wait_hours
+        item.wait_for = entry.wait_for
+        item.target_done_at = entry.target_done_at
         out.append(item)
     return out
 

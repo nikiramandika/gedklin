@@ -39,8 +39,7 @@ DEFAULTS: dict[str, str] = {
     # Lama kerja untuk penjadwalan antrean LST (menit).
     "wash_minutes_per_load": f"{DEFAULT_WORK_RATES.wash_minutes_per_load:g}",
     "dry_minutes_per_load": f"{DEFAULT_WORK_RATES.dry_minutes_per_load:g}",
-    "iron_minutes_per_kg": f"{DEFAULT_WORK_RATES.iron_minutes_per_kg:g}",
-    "iron_minutes_per_pcs": f"{DEFAULT_WORK_RATES.iron_minutes_per_pcs:g}",
+    "iron_minutes_per_kg": f"{DEFAULT_WORK_RATES.iron_minutes_per_kg:.15g}",
 }
 
 
@@ -90,7 +89,6 @@ def load_app_config(db: Session) -> AppConfig:
             wash_minutes_per_load=float(v["wash_minutes_per_load"]),
             dry_minutes_per_load=float(v["dry_minutes_per_load"]),
             iron_minutes_per_kg=float(v["iron_minutes_per_kg"]),
-            iron_minutes_per_pcs=float(v["iron_minutes_per_pcs"]),
         ),
     )
 

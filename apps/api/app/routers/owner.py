@@ -192,7 +192,6 @@ def _settings_out(db: Session) -> AppSettingsOut:
         wash_minutes_per_load=config.work_rates.wash_minutes_per_load,
         dry_minutes_per_load=config.work_rates.dry_minutes_per_load,
         iron_minutes_per_kg=config.work_rates.iron_minutes_per_kg,
-        iron_minutes_per_pcs=config.work_rates.iron_minutes_per_pcs,
     )
 
 
@@ -200,7 +199,7 @@ def _setting_value(value: object) -> str:
     if isinstance(value, time):
         return value.strftime("%H:%M")
     if isinstance(value, float):
-        return f"{value:g}"
+        return f"{value:.15g}"
     if isinstance(value, list):
         return format_weekdays(value)
     return str(value)

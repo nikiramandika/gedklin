@@ -595,8 +595,8 @@ function WorkTimeForm({ settings, onSaved }: { settings: AppSettings; onSaved: (
     capacity: String(settings.machine_capacity_kg),
     wash: String(settings.wash_minutes_per_load),
     dry: String(settings.dry_minutes_per_load),
-    ironKg: String(settings.iron_minutes_per_kg),
-    ironPcs: String(settings.iron_minutes_per_pcs),
+    // Mitra menyebut kecepatan setrika dalam kg per jam; API menyimpan menit per kg.
+    ironKgPerHour: String(Math.round((60 / settings.iron_minutes_per_kg) * 100) / 100),
   };
   const [v, setV] = useState(initial);
   const { busy, saved, error, save } = useSettingsSave(onSaved);
@@ -621,8 +621,7 @@ function WorkTimeForm({ settings, onSaved }: { settings: AppSettings; onSaved: (
           machine_capacity_kg: num(v.capacity),
           wash_minutes_per_load: num(v.wash),
           dry_minutes_per_load: num(v.dry),
-          iron_minutes_per_kg: num(v.ironKg),
-          iron_minutes_per_pcs: num(v.ironPcs),
+          iron_minutes_per_kg: 60 / num(v.ironKgPerHour),
         })
       }
       dirty={!same(v, initial)}
@@ -633,12 +632,16 @@ function WorkTimeForm({ settings, onSaved }: { settings: AppSettings; onSaved: (
       <Group title="Mesin cuci">
         <div className="max-w-[12rem]">{field("capacity", "Muatan sekali cuci", "kg")}</div>
       </Group>
-      <Group title="Lama tiap tahap">
+      <Group
+        title="Setrika & lipat"
+        description="Untuk Setrika per kg dan setrika/lipat kiloan. Dibagi ke petugas yang bertugas."
+      >
+        <div className="max-w-[12rem]">{field("ironKgPerHour", "Kecepatan", "kg/jam")}</div>
+      </Group>
+      <Group title="Mesin per load">
         <div className="grid max-w-xl grid-cols-1 gap-4 sm:grid-cols-2">
           {field("wash", "Cuci", "menit")}
           {field("dry", "Pengeringan", "menit")}
-          {field("ironKg", "Setrika per kg", "menit")}
-          {field("ironPcs", "Setrika per potong", "menit")}
         </div>
       </Group>
       <p className="text-sm text-muted">
@@ -646,7 +649,8 @@ function WorkTimeForm({ settings, onSaved }: { settings: AppSettings; onSaved: (
         <Link href="/dasbor/layanan" className="font-medium text-brand-700 underline underline-offset-2">
           Layanan & Harga
         </Link>
-        . Lama tiap tahap di sini hanya dipakai untuk layanan yang lama kerjanya masih kosong.
+        . Cuci dan pengeringan di sini membagi lama kerja kiloan menjadi tahap mesin cuci dan tahap
+        pengering.
       </p>
     </SettingsForm>
   );

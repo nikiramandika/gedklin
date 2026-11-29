@@ -249,6 +249,7 @@ export function NewOrderForm({ onCreated }: { onCreated: (order: Order) => void 
           )}
 
           <ErrorText message={editor.quoteError} />
+          {editor.quote?.warning && <Alert tone="warn">{editor.quote.warning}</Alert>}
           <ErrorText message={error ?? editor.catalogError} />
           {editor.catalog.length === 0 && !editor.catalogError && <Alert tone="info">Memuat daftar layanan...</Alert>}
         </div>

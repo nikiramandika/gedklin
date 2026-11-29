@@ -14,8 +14,13 @@ LOCAL_TZ = ZoneInfo("Asia/Jakarta")
 DRYER_PROCESSES = frozenset({"CK", "CKL", "CKS"})
 # Dikerjakan manual oleh petugas tanpa mesin.
 IRONING_PROCESSES = frozenset({"CKS", "S", "SATUAN"})
+# Kiloan yang ada kerja tangan setelah mesin: setrika (CKS) atau lipat (CKL).
+HAND_KILOAN_PROCESSES = frozenset({"CKL", "CKS"})
+# Satuan harga kiloan: lama kerja di katalog berlaku untuk 7 kg.
+KILOAN_UNIT_KG = 7.0
 
-MACHINE_CAPACITY_KG = 8.0
+# Muatan sekali cuci dari mitra (sama dengan satuan harga kiloan per 7 kg).
+MACHINE_CAPACITY_KG = 7.0
 DEFAULT_PROMISE_HOURS = 48.0
 
 
@@ -48,10 +53,17 @@ DayOpsLookup = Callable[[date], DayOps]
 class WorkRates:
     """Lama kerja untuk menaksir waktu proses di penjadwalan antrean."""
 
-    wash_minutes_per_load: float = 60
-    dry_minutes_per_load: float = 60
-    iron_minutes_per_kg: float = 10
-    iron_minutes_per_pcs: float = 5
+    # Data mitra: Cuci saja 45 menit, Cuci + Kering 2 jam -> pengeringan 75 menit.
+    wash_minutes_per_load: float = 45
+    dry_minutes_per_load: float = 75
+    # Data mitra: setrika 7 kg per jam, tanpa waktu persiapan -> 60/7 menit per kg.
+    iron_minutes_per_kg: float = 60 / 7
+
+    def iron_minutes(self, weight_kg: float) -> float:
+        """Setrika (atau lipat) untuk satu pesanan, dikerjakan satu petugas."""
+        if weight_kg <= 0:
+            return 0.0
+        return weight_kg * self.iron_minutes_per_kg
 
 
 DEFAULT_WORK_RATES = WorkRates()
@@ -115,7 +127,11 @@ def promise_deadline(
     Kebijakan mitra: pesanan Sabtu dengan janji 2 hari siap Selasa, bukan Senin.
     Pesanan yang diterima saat tutup (hari libur atau di luar jam buka) mulai dihitung dari
     jam buka berikutnya, supaya janji 3 jam dari hari Minggu tidak langsung terlambat Senin pagi.
+    Janji di bawah 1 hari (Express 3 jam) dihitung dengan jam kerja: pesanan 15.00 + 3 jam siap
+    besok 09.00, bukan besok 08.00 karena sisa jam setelah tutup ikut hilang.
     """
+    if hours < 24:
+        return add_work_hours(shift_into_open_hours(start, day_ops), hours, day_ops)
     local = to_local(shift_into_open_hours(start, day_ops))
     end = local + timedelta(hours=max(float(hours), 0.0))
     day = local.date() + timedelta(days=1)

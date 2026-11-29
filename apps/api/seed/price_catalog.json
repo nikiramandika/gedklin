@@ -6,7 +6,7 @@
     "Express hanya untuk item dengan express_eligible = true (CK, CKL, CKS). Harga Express = harga Reguler x express_multiplier, termasuk tambahan per kg.",
     "Berat di atas 8 kg tidak dihitung load kedua. Semua kelebihan di atas 7 kg kena tarif tambahan per kg.",
     "Kapasitas mesin 8 kg per load, dipakai hanya untuk menghitung machine_loads (fitur ML), bukan harga.",
-    "work_minutes / work_per_order / promise_hours / express_promise_hours: dari tabel mitra (26 Nov 2026). Lama kerja dalam menit; 1 hari kerja = 9 jam (08.00-17.00). work_per_order = true berarti lama kerja berlaku sekali per pesanan, bukan dikali jumlah. Kiloan per 7 kg = per putaran mesin (load dibagi ke mesin yang tersedia). Janji dalam jam kalender."
+    "work_minutes / work_per_order / promise_hours / express_promise_hours: dari tabel mitra (26 Nov 2026). Lama kerja dalam menit; 1 hari kerja = 9 jam (08.00-17.00). work_per_order = true berarti lama kerja berlaku sekali per pesanan, bukan dikali jumlah. Kiloan per 7 kg = per putaran mesin (load dibagi ke mesin yang tersedia); untuk CKL/CKS, setrika/lipat 7 kg (1 jam) dikeluarkan dari angka itu lalu dihitung per kg dan dibagi petugas. Setrika: 1 kg 15 menit, 7 kg 1 jam = 7,5 menit + 7,5 menit/kg (tarif setrika di Pengaturan), jadi work_minutes SETRIKA kosong. Janji di bawah 24 jam dihitung jam kerja, 1 hari ke atas jam kalender."
   ],
   "promise_hours": {
     "_note": "Janji waktu standar dari mitra. null = belum diketahui. 1 hari = 24 jam kalender. Janji per proses ini hanya cadangan bila layanan tidak punya promise_hours sendiri; selanjutnya diatur per layanan di dasbor. regular_min = batas bawah janji Reguler (catatan saja, tidak dipakai). default dipakai bila semua layanan di pesanan belum punya janji (sementara, bisa diubah pemilik).",
@@ -26,7 +26,7 @@
     "default": 48
   },
   "express_multiplier": 2,
-  "machine_capacity_kg": 8,
+  "machine_capacity_kg": 7,
   "_closed_weekdays_note": "Hari tutup rutin tiap minggu: 0 = Senin ... 6 = Minggu. Gedklin tutup setiap Minggu.",
   "closed_weekdays": [6],
   "kiloan": [
@@ -87,7 +87,7 @@
     },
     {
       "code": "SETRIKA",
-      "work_minutes": 9,
+      "work_minutes": null,
       "work_per_order": false,
       "promise_hours": 48,
       "name": "Setrika per kg",

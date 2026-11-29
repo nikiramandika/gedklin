@@ -43,9 +43,9 @@ def test_count_loads_rule_for_special_items() -> None:
     assert [count_loads(pcs, 2, 1) for pcs in (1, 2, 3, 4, 6, 7)] == [1, 1, 1, 2, 3, 3]
 
 
-def test_machine_loads_8_kg_per_machine() -> None:
-    loads = [machine_loads(kg) for kg in (0, 1, 7, 8, 8.5, 12, 16, 16.1)]
-    assert loads == [0, 1, 1, 1, 2, 2, 2, 3]
+def test_machine_loads_7_kg_per_machine() -> None:
+    loads = [machine_loads(kg) for kg in (0, 1, 7, 7.5, 8, 12, 14, 14.1)]
+    assert loads == [0, 1, 1, 2, 2, 2, 2, 3]
     assert machine_loads(12, capacity_kg=10) == 2
 
 
@@ -104,6 +104,16 @@ def test_promise_starts_at_next_opening_when_received_while_closed() -> None:
     assert promise_deadline(utc(25, 10), 24, closed_sunday) == utc(27, 8)
     # Senin 20.00 (sudah tutup): mulai Selasa 08.00.
     assert promise_deadline(utc(26, 20), 3, closed_sunday) == utc(27, 11)
+
+
+def test_short_promise_counts_work_hours() -> None:
+    def closed_sunday(d: date) -> DayOps:
+        return DayOps(is_open=False) if d.weekday() == 6 else DEFAULT_DAY_OPS
+
+    # Express 3 jam masuk Senin 15.00: 2 jam hari ini + 1 jam besok = Selasa 09.00.
+    assert promise_deadline(utc(26, 15), 3, closed_sunday) == utc(27, 9)
+    # Sabtu 16.00: 1 jam Sabtu, Minggu tutup, sisa 2 jam Senin = Senin 10.00.
+    assert promise_deadline(utc(24, 16), 3, closed_sunday) == utc(26, 10)
 
 
 def test_work_hours_between_counts_only_open_hours() -> None:

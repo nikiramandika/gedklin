@@ -108,6 +108,7 @@ const FIELD_LABEL: Record<string, string> = {
   outlet_phone: "Telepon outlet",
   wash_minutes_per_load: "Siklus cuci (menit)",
   dry_minutes_per_load: "Siklus kering (menit)",
+  iron_base_minutes: "Persiapan setrika per pesanan (menit)",
   iron_minutes_per_kg: "Setrika per kg (menit)",
   iron_minutes_per_pcs: "Setrika per pcs (menit)",
   is_open: "Buka",

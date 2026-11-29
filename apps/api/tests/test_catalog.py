@@ -140,7 +140,6 @@ def test_work_minutes_from_catalog_feed_the_queue(
     client.put("/catalog/BEDCOVER_K", json={"work_per_order": True}, headers=owner)
     (entry,) = client.get("/orders/queue", headers=cashier).json()
     assert entry["processing_hours"] == 1.5
-    assert entry["est_ready_at"] is not None and entry["est_staff"] == 2
 
     # Dikosongkan lagi: kembali ke hitungan mesin (bed cover per pcs tidak punya load).
     client.put("/catalog/BEDCOVER_K", json={"work_minutes": None}, headers=owner)

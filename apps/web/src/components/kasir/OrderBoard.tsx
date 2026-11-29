@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import { STATUS_ACTION, etaState, formatDateTime, formatRupiah, relativeEta, summarizeItems } from "@/lib/format";
-import { isUrgent, startLabel } from "@/lib/priority";
+import { atRisk, doneLabel, isUrgent, startLabel } from "@/lib/priority";
 import type { Order } from "@/lib/types";
 import { useNow } from "@/lib/useNow";
 
@@ -453,6 +453,7 @@ function OrderRow({
   const overdue = timing === "late";
   const urgent = showPosition && isUrgent(o, now);
   const start = showPosition && o.status === "RECEIVED" && !overdue ? startLabel(o) : null;
+  const done = showPosition ? doneLabel(o, now) : null;
   const waitingDays = o.ready_at && now > 0 ? Math.floor((now - new Date(o.ready_at).getTime()) / DAY_MS) : 0;
 
   async function run() {
@@ -550,10 +551,21 @@ function OrderRow({
             <>
               <span aria-hidden="true">·</span>
               <span
-                title="Janji siap dikurangi lama kerja. Antrean diurutkan dari batas mulai yang paling dekat (Least Slack Time)."
-                className={`tabular ${(o.slack_hours ?? 0) < 0 ? "font-medium text-danger-700" : urgent ? "font-medium text-warn-700" : ""}`}
+                title="Janji siap dikurangi lama kerja. Antrean diurutkan dari sisa waktu terkecil (Least Slack Time), termasuk waktu menunggu mesin atau petugas yang sedang dipakai."
+                className={`tabular ${atRisk(o) ? "font-medium text-danger-700" : urgent ? "font-medium text-warn-700" : ""}`}
               >
                 {start}
+              </span>
+            </>
+          )}
+          {done && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                title="Mulai dikerjakan ditambah lama kerja. Setelah lewat, mesin dianggap kosong untuk antrean berikutnya."
+                className={`tabular ${done.overdue ? "font-medium text-warn-700" : ""}`}
+              >
+                {done.overdue ? "Lewat target selesai, cek & tandai siap" : done.text}
               </span>
             </>
           )}

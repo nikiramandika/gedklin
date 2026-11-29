@@ -55,17 +55,17 @@ class Case:
     work_hours_left: float
 
 
-# Lama kerja memakai data mitra di katalog (kiloan per putaran mesin: CK 2 jam, CKL/CKS 3 jam,
-# kemeja/celana 1 jam per pcs) dengan 4 mesin cuci bawaan.
+# Lama kerja memakai data mitra di katalog dengan 4 mesin cuci dan 2 petugas bawaan. CKL/CKS:
+# mesin 2 jam per putaran + setrika/lipat (7 kg per jam) dibagi 2 petugas.
 CASES = [
-    # 40 kg = 5 load, melebihi 4 mesin -> 2 putaran = 6 jam. Sisa 6,5 jam -> slack 0,5: paling
-    # atas walau janji Rina lebih awal.
-    Case("Budi Santoso", [pricing.ItemRequest("CKS", weight_kg=40)], True, 6.5),
-    # 1 putaran = 3 jam, sisa 4 jam -> slack 1.
-    Case("Rina Marpaung", [pricing.ItemRequest("CKL", weight_kg=4)], True, 4),
-    # 3 jam, sisa 6 jam -> slack 3: masih "Segera".
+    # 40 kg = 5 load, melebihi 4 mesin -> 2 putaran (4 jam) + setrika 40 x 60/7 / 2 = 6,86 jam.
+    # Sisa 7 jam -> slack 0,14: paling atas walau janji Rina lebih awal.
+    Case("Budi Santoso", [pricing.ItemRequest("CKS", weight_kg=40)], False, 7),
+    # Express: 1 putaran (2 jam) + lipat 4 x 60/7 / 2 menit = 2,29 jam, sisa 3 jam -> slack 0,71.
+    Case("Rina Marpaung", [pricing.ItemRequest("CKL", weight_kg=4)], True, 3),
+    # 2,71 jam, sisa 6 jam -> slack 3,29: masih "Segera".
     Case("Tono Sihombing", [pricing.ItemRequest("CKS", weight_kg=10)], False, 6),
-    # 3 jam, sisa 9 jam -> longgar.
+    # 2,43 jam, sisa 9 jam -> longgar.
     Case("Sari Lubis", [pricing.ItemRequest("CKL", weight_kg=6)], False, 9),
     # 2 jam, sisa 14 jam.
     Case("Dewi Purba", [pricing.ItemRequest("CK", weight_kg=15)], False, 14),
@@ -79,7 +79,7 @@ CASES = [
         False,
         20,
     ),
-    # 3 jam, sisa 30 jam -> paling bawah.
+    # 2,56 jam, sisa 30 jam -> paling bawah.
     Case("Lina Ginting", [pricing.ItemRequest("CKL", weight_kg=8)], False, 30),
 ]
 

@@ -24,7 +24,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { etaState, formatDateTime, formatKg, relativeEta } from "@/lib/format";
-import { isUrgent, startLabel, workDuration } from "@/lib/priority";
+import { atRisk, doneLabel, isUrgent, startLabel, workDuration } from "@/lib/priority";
 import type { Role, WorkItem, WorkOrder } from "@/lib/types";
 import { useNow } from "@/lib/useNow";
 
@@ -243,6 +243,7 @@ function WorkRow({
   const timing = etaState({ ...o, ready_at: null }, now);
   const late = timing === "late";
   const urgent = isUrgent(o, now);
+  const done = doneLabel(o, now);
 
   async function start() {
     setBusy(true);
@@ -303,6 +304,14 @@ function WorkRow({
             </span>
           )}
         </p>
+        {done && (
+          <p
+            className={`tabular mt-1 pl-5 text-xs ${done.overdue ? "font-medium text-warn-700" : "text-muted"}`}
+            title="Mulai dikerjakan ditambah lama kerja. Setelah lewat, mesin dianggap kosong untuk antrean berikutnya."
+          >
+            {done.text}
+          </p>
+        )}
         {o.status === "RECEIVED" && (
           <p className="tabular mt-1 pl-5 text-xs text-muted">
             Lama kerja {workDuration(o.processing_hours)}
@@ -310,8 +319,8 @@ function WorkRow({
               <>
                 {" · "}
                 <span
-                  title="Janji siap dikurangi lama kerja. Antrean diurutkan dari batas mulai yang paling dekat (Least Slack Time)."
-                  className={o.slack_hours < 0 ? "font-medium text-danger-700" : urgent ? "font-medium text-warn-700" : ""}
+                  title="Janji siap dikurangi lama kerja. Antrean diurutkan dari sisa waktu terkecil (Least Slack Time), termasuk waktu menunggu mesin atau petugas yang sedang dipakai."
+                  className={atRisk(o) ? "font-medium text-danger-700" : urgent ? "font-medium text-warn-700" : ""}
                 >
                   {startLabel(o)}
                 </span>
@@ -328,7 +337,11 @@ function WorkRow({
           </Button>
         )}
         {o.next_status === "READY" && (
-          <Button size="lg" className="w-full" onClick={() => onFinish(o)}>
+          <Button
+            size="lg"
+            className={`w-full ${done?.overdue ? "ring-2 ring-warn-600/40 ring-offset-2" : ""}`}
+            onClick={() => onFinish(o)}
+          >
             <IconPackageCheck size={18} className="shrink-0" />
             Selesai, siap diambil
           </Button>

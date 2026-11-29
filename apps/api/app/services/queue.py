@@ -1,42 +1,36 @@
-"""Penjadwalan antrean cucian: Least Slack Time (LST) + simulasi sumber daya paralel.
+"""Penjadwalan antrean cucian: Least Slack Time (LST).
 
-1. Prioritas (LST)
-   slack = sisa jam kerja sampai janji siap - taksiran waktu proses pesanan
+slack = sisa jam kerja sampai janji siap - taksiran waktu proses pesanan
 
-   Waktu proses memakai lama kerja dari katalog (ketetapan mitra) apa adanya, tidak dibagi ke
-   petugas: dikali jumlah (kemeja 1 jam/pcs), atau sekali per pesanan untuk layanan yang
-   waktunya tidak bergantung jumlah (gordyn 2 hari). Kiloan "per 7 kg" dihitung per putaran
-   mesin: load pesanan dibagi ke mesin cuci yang tersedia, jadi 24 kg (3 load) dengan 4 mesin
-   tetap 1 putaran, tapi bila mesin tinggal 2 menjadi 2 putaran.
-   Layanan tanpa lama kerja ditaksir dari berat: jumlah load -> siklus cuci/kering di mesin yang
-   tersedia, ditambah setrika manual per kg/pcs yang dibagi ke petugas yang bertugas.
+Waktu proses memakai lama kerja dari katalog (ketetapan mitra) apa adanya, tidak dibagi ke
+petugas: dikali jumlah (kemeja 1 jam/pcs), atau sekali per pesanan untuk layanan yang
+waktunya tidak bergantung jumlah (gordyn 2 hari). Kiloan "per 7 kg" dan layanan per load
+(sprei, selimut) dihitung per putaran mesin: load pesanan dibagi ke mesin cuci yang tersedia,
+jadi 24 kg (3 load) dengan 4 mesin tetap 1 putaran, tapi bila mesin tinggal 2 menjadi 2 putaran.
+Layanan tanpa lama kerja ditaksir dari berat: jumlah load -> siklus cuci/kering di mesin yang
+tersedia, ditambah setrika manual per kg/pcs yang dibagi ke petugas yang bertugas.
 
-   Slack terkecil dikerjakan duluan, jadi pesanan berat yang janjinya sudah dekat naik ke atas,
-   sedangkan pesanan ringan yang janjinya masih jauh boleh menunggu. Express tidak diberi jalur
-   khusus: janjinya yang pendek otomatis membuat slack-nya kecil.
+Slack terkecil dikerjakan duluan, jadi pesanan berat yang janjinya sudah dekat naik ke atas,
+sedangkan pesanan ringan yang janjinya masih jauh boleh menunggu. Express tidak diberi jalur
+khusus: janjinya yang pendek otomatis membuat slack-nya kecil.
 
-   Mencuci tidak bisa disela di tengah siklus (non-preemptive), jadi pesanan yang sudah
-   diproses selalu tetap di depan dan tidak disalip pesanan baru.
+Mencuci tidak bisa disela di tengah siklus (non-preemptive), jadi pesanan yang sudah
+diproses selalu tetap di depan dan tidak disalip pesanan baru.
 
-2. Perkiraan siap (list scheduling)
-   Slack menilai tiap pesanan seolah dikerjakan sendirian. Padahal mesin dan petugas dipakai
-   bergantian oleh semua pesanan, jadi pesanan di urutan bawah harus menunggu. Simulasi
-   membagikan pekerjaan sesuai urutan LST ke sumber daya yang paling cepat kosong:
-   - tiap load dicuci di mesin cuci yang paling cepat kosong, lalu dikeringkan di pengering
-     yang paling cepat kosong (load pesanan lain bisa jalan di mesin lain pada saat yang sama);
-   - kerja tangan dimulai setelah semua load pesanan itu selesai, dibagi ke semua petugas yang
-     sedang kosong saat itu. Bila semua kosong, mereka mengerjakannya bersama sehingga pesanan
-     paling mendesak selesai lebih cepat; bila sebagian masih sibuk, petugas yang kosong
-     memegang pesanan berikutnya sendiri, jadi dua pesanan berjalan paralel.
-   Hasilnya perkiraan mulai dan siap tiap pesanan, serta perkiraan telat bila melewati janji.
-   Jumlah mesin dan petugas memakai data hari ini untuk seluruh simulasi.
+Peringatan kapasitas (tidak mengubah urutan): pesanan yang sedang diproses memakai mesin cuci
+dan pengeringnya sampai tahap mesinnya selesai (dihitung sejak mulai dikerjakan), dan pesanan tanpa
+mesin (satuan, dry clean) memakai satu petugas sampai selesai. Untuk pesanan yang menunggu, waktu
+sampai mesin atau petugas yang dibutuhkannya kosong dilaporkan sebagai waktu tunggu, dan pesanan
+bisa telat bila waktu tunggu lebih besar dari slack-nya. Waktu tunggu sengaja tidak masuk ke slack:
+pesanan yang mesinnya penuh tidak bisa dikerjakan sekarang, jadi tidak boleh naik ke nomor teratas
+dan menyalip pesanan yang bisa langsung dikerjakan.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
@@ -48,7 +42,9 @@ from app.models import ACTIVE_STATUSES, CatalogUnit, Order, OrderStatus, Service
 from app.services.app_settings import day_ops_lookup, load_app_config
 from app.services.operations import (
     DRYER_PROCESSES,
+    HAND_KILOAN_PROCESSES,
     IRONING_PROCESSES,
+    KILOAN_UNIT_KG,
     DayOps,
     DayOpsLookup,
     WorkRates,
@@ -75,15 +71,11 @@ class ItemWork:
     minutes: float
     per_order: bool = False
 
-    def total_minutes(self, item: ItemLike, washers: int = 1) -> float:
+    def total_minutes(self, item: ItemLike) -> float:
+        """Lama kerja di luar putaran mesin (kiloan/per load dihitung di work_parts)."""
         if self.per_order:
             return self.minutes
-        if self.unit == CatalogUnit.KILOAN_7KG:
-            # Per putaran mesin: load berjalan bersamaan di mesin yang tersedia.
-            return math.ceil(max(int(item.machine_loads or 0), 1) / max(washers, 1)) * self.minutes
-        if self.unit == CatalogUnit.LOAD:
-            qty = float(item.machine_loads or 0)
-        elif self.unit == CatalogUnit.PCS:
+        if self.unit == CatalogUnit.PCS:
             qty = float(item.qty_pcs or 0)
         else:
             qty = float(item.weight_kg or 0)
@@ -98,12 +90,15 @@ class WorkParts:
     dry_loads: int = 0
     # Setrika manual, dibagi ke petugas yang bertugas (menit untuk satu petugas).
     iron_minutes: float = 0.0
-    # Lama kerja dari katalog, dipakai apa adanya (menit).
+    # Lama kerja dari katalog, dipakai apa adanya (menit). Termasuk putaran mesin kiloan.
     catalog_minutes: float = 0.0
-
-    @property
-    def hand_minutes(self) -> float:
-        return self.iron_minutes + self.catalog_minutes
+    # Putaran mesin dari lama kerja katalog (menit, sudah termasuk di catalog_minutes), dan
+    # bagian cucinya saja (mesin cuci sudah kosong lagi saat cucian masuk pengering).
+    round_minutes: float = 0.0
+    wash_round_minutes: float = 0.0
+    # Load yang butuh mesin cuci dan pengering: menentukan berapa mesin dipakai pesanan ini.
+    machine_loads: int = 0
+    dryer_loads: int = 0
 
     def hand_time(self, staff: int) -> float:
         """Menit kerja tangan: setrika dibagi petugas, lama kerja katalog tetap."""
@@ -115,25 +110,106 @@ def work_parts(
     rates: WorkRates,
     item_work: Mapping[str, ItemWork] | None = None,
     washers: int = 1,
+    dryers: int | None = None,
 ) -> WorkParts:
     wash_loads = dry_loads = 0
     iron = catalog = 0.0
+    # Menit per load untuk layanan yang dihitung per putaran mesin. Load dari beberapa item dalam
+    # satu pesanan berbagi mesin yang sama (CKL 7 kg + CKS 7 kg = 2 load, cukup 1 putaran).
+    # Cucian yang dikeringkan dipecah: cuci di mesin cuci, sisanya di pengering. Data mitra:
+    # Cuci saja 45 menit, CK 2 jam, jadi pengeringan 75 menit.
+    wash_round: list[float] = []
+    dry_round: list[float] = []
     for item in items:
         work = (item_work or {}).get(item.catalog_code)
-        if work is not None:
-            catalog += work.total_minutes(item, washers)
-            continue
         process = str(item.process)
+        if work is not None and _per_round(work):
+            minutes = work.minutes
+            if process in HAND_KILOAN_PROCESSES and work.unit == CatalogUnit.KILOAN_7KG:
+                # Lama kerja mitra per 7 kg = mesin + setrika/lipat 7 kg. Bagian mesin per
+                # putaran, setrika/lipat mengikuti berat dan dibagi ke petugas.
+                minutes = max(minutes - rates.iron_minutes(KILOAN_UNIT_KG), 0.0)
+                iron += rates.iron_minutes(float(item.weight_kg or 0))
+            loads = max(int(item.machine_loads or 0), 1)
+            if process in DRYER_PROCESSES:
+                wash = min(rates.wash_minutes_per_load, minutes)
+                wash_round += [wash] * loads
+                dry_round += [minutes - wash] * loads
+            else:
+                wash_round += [minutes] * loads
+            continue
+        if work is not None:
+            catalog += work.total_minutes(item)
+            continue
         loads = int(item.machine_loads or 0)
         wash_loads += loads
         if process in DRYER_PROCESSES:
             dry_loads += loads
-        if process in IRONING_PROCESSES:
-            if item.weight_kg:
-                iron += float(item.weight_kg) * rates.iron_minutes_per_kg
-            else:
-                iron += int(item.qty_pcs or 0) * rates.iron_minutes_per_pcs
-    return WorkParts(wash_loads, dry_loads, iron, catalog)
+        # Satuan tanpa lama kerja tidak punya taksiran (ditandai "Lama kerja kosong" di katalog).
+        if process in IRONING_PROCESSES and item.weight_kg:
+            iron += rates.iron_minutes(float(item.weight_kg))
+    # 4 load dicuci sekaligus di 4 mesin cuci (1 putaran cuci), lalu bergantian di 3 pengering
+    # (2 putaran kering).
+    washing = _rounds(wash_round, washers)
+    drying = _rounds(dry_round, dryers if dryers is not None else washers)
+    return WorkParts(
+        wash_loads,
+        dry_loads,
+        iron,
+        catalog + washing + drying,
+        washing + drying,
+        washing,
+        machine_loads=wash_loads + len(wash_round),
+        dryer_loads=dry_loads + len(dry_round),
+    )
+
+
+def _rounds(loads: list[float], machines: int) -> float:
+    """Total menit bila load diputar bergantian di `machines` mesin; load terlama duluan, tiap
+    putaran selama load terlama di dalamnya."""
+    loads = sorted(loads, reverse=True)
+    step = max(machines, 1)
+    return sum(loads[i] for i in range(0, len(loads), step))
+
+
+def _per_round(work: ItemWork) -> bool:
+    return work.unit in (CatalogUnit.KILOAN_7KG, CatalogUnit.LOAD) and not work.per_order
+
+
+@dataclass(frozen=True)
+class Workload:
+    """Lama kerja satu pesanan bila dikerjakan dengan semua mesin dan petugas (jam)."""
+
+    hours: float
+    # Bagian yang memakai mesin cuci dan pengering, dikerjakan lebih dulu; wash_hours bagian
+    # mesin cucinya saja.
+    machine_hours: float
+    # Jumlah mesin cuci dan pengering yang dipakai bersamaan (0 = tanpa mesin, mis. satuan).
+    washers_used: int
+    dryers_used: int = 0
+    wash_hours: float = 0.0
+
+
+def workload(
+    items: Iterable[ItemLike],
+    day: DayOps,
+    rates: WorkRates,
+    item_work: Mapping[str, ItemWork] | None = None,
+) -> Workload:
+    parts = work_parts(items, rates, item_work, day.washers_available, day.dryers_available)
+    # Load dibagi ke mesin yang tersedia; mesin rusak semua (0) dianggap 1 agar tidak membagi 0.
+    washers = max(day.washers_available, 1)
+    dryers = max(day.dryers_available, 1)
+    wash = math.ceil(parts.wash_loads / washers) * rates.wash_minutes_per_load
+    dry = math.ceil(parts.dry_loads / dryers) * rates.dry_minutes_per_load
+    hand = parts.hand_time(day.staff_on_duty)
+    return Workload(
+        hours=(wash + dry + hand) / 60,
+        machine_hours=(wash + dry + parts.round_minutes) / 60,
+        washers_used=min(parts.machine_loads, washers),
+        dryers_used=min(parts.dryer_loads, dryers),
+        wash_hours=(wash + parts.wash_round_minutes) / 60,
+    )
 
 
 def processing_hours(
@@ -143,14 +219,7 @@ def processing_hours(
     item_work: Mapping[str, ItemWork] | None = None,
 ) -> float:
     """Lama kerja bila pesanan ini dikerjakan sendirian dengan semua mesin dan petugas."""
-    parts = work_parts(items, rates, item_work, day.washers_available)
-    # Load dibagi ke mesin yang tersedia; mesin rusak semua (0) dianggap 1 agar tidak membagi 0.
-    washers = max(day.washers_available, 1)
-    dryers = max(day.dryers_available, 1)
-    wash = math.ceil(parts.wash_loads / washers) * rates.wash_minutes_per_load
-    dry = math.ceil(parts.dry_loads / dryers) * rates.dry_minutes_per_load
-    hand = parts.hand_time(day.staff_on_duty)
-    return (wash + dry + hand) / 60
+    return workload(items, day, rates, item_work).hours
 
 
 def load_item_work(db: Session) -> dict[str, ItemWork]:
@@ -173,20 +242,6 @@ def hours_until(deadline: datetime, now: datetime, day_ops: DayOpsLookup) -> flo
 
 
 @dataclass(frozen=True)
-class Forecast:
-    """Hasil simulasi untuk satu pesanan. start/ready dalam jam kerja dari sekarang."""
-
-    start: float
-    ready: float
-    # Jumlah petugas yang mengerjakan kerja tangannya (0 bila tidak ada kerja tangan).
-    staff: int
-    start_at: datetime
-    ready_at: datetime
-    # Perkiraan telat dari janji dalam jam kerja; 0 = tepat waktu, None = tanpa janji.
-    late_hours: float | None
-
-
-@dataclass(frozen=True)
 class ScheduledOrder:
     order: Order
     processing_hours: float
@@ -194,8 +249,13 @@ class ScheduledOrder:
     slack_hours: float | None
     # Batas paling lambat mulai dikerjakan agar selesai tepat janji (janji - lama kerja, jam kerja).
     latest_start_at: datetime | None = None
-    parts: WorkParts = field(default_factory=WorkParts)
-    forecast: Forecast | None = None
+    # Jam kerja menunggu mesin/petugas kosong dari pesanan yang sedang diproses.
+    wait_hours: float = 0.0
+    # Yang ditunggu: "mesin" atau "petugas" (None = bisa langsung dikerjakan).
+    wait_for: str | None = None
+    # Pesanan yang sedang diproses: target selesai = mulai dikerjakan + lama kerja (jam kerja).
+    # Lewat dari target berarti kemungkinan sudah selesai tapi belum ditandai Siap.
+    target_done_at: datetime | None = None
 
     @property
     def started(self) -> bool:
@@ -207,121 +267,71 @@ class ScheduledOrder:
 
 
 def started_at(order: Order) -> datetime | None:
-    times = [h.changed_at for h in order.history if h.to_status == OrderStatus.PROCESSING]
+    history = getattr(order, "history", None) or []
+    times = [h.changed_at for h in history if h.to_status == OrderStatus.PROCESSING]
     return max(times) if times else None
 
 
-def schedule_order(
-    order: Order,
-    now: datetime,
-    day_ops: DayOpsLookup,
-    rates: WorkRates,
-    item_work: Mapping[str, ItemWork] | None = None,
-) -> ScheduledOrder:
-    day = day_ops(local_date(now))
-    hours = processing_hours(order.items, day, rates, item_work)
-    slack = latest_start = None
-    if order.promised_ready_at is not None:
-        slack = hours_until(order.promised_ready_at, now, day_ops) - hours
-        latest_start = subtract_work_hours(order.promised_ready_at, hours, day_ops)
-    return ScheduledOrder(
-        order,
-        round(hours, 2),
-        None if slack is None else round(slack, 2),
-        latest_start,
-        work_parts(order.items, rates, item_work, day.washers_available),
-    )
+@dataclass(frozen=True)
+class Busy:
+    """Sumber daya yang dipakai pesanan yang sedang diproses, sampai `hours` jam kerja lagi."""
+
+    hours: float
+    units: int
 
 
-def _take(pool: list[float], ready: float, minutes: float) -> tuple[float, float]:
-    """Pakai sumber daya yang paling cepat kosong; kembalikan (mulai, selesai) dalam jam."""
-    i = min(range(len(pool)), key=pool.__getitem__)
-    start = max(pool[i], ready)
-    pool[i] = start + minutes / 60
-    return start, pool[i]
+def free_after(busy: Iterable[Busy], total: int, need: int) -> float:
+    """Jam kerja sampai `need` unit kosong dari `total`; 0 bila sudah cukup sekarang."""
+    need = min(need, max(total, 1))
+    running = sorted((b for b in busy if b.hours > 0), key=lambda b: b.hours)
+    free = total - sum(b.units for b in running)
+    wait = 0.0
+    for b in running:
+        if free >= need:
+            break
+        free += b.units
+        wait = b.hours
+    return wait
 
 
-def _at(now: datetime, hours: float, day_ops: DayOpsLookup) -> datetime:
-    if hours >= 0:
-        return add_work_hours(now, hours, day_ops)
-    return subtract_work_hours(now, -hours, day_ops)
+class InUse:
+    """Mesin cuci, pengering, dan petugas yang dipakai pesanan yang sedang diproses, ditambah
+    pesanan menunggu di urutan atas yang akan memakainya lebih dulu."""
 
+    def __init__(self, day: DayOps) -> None:
+        self.washers = max(day.washers_available, 1)
+        self.dryers = max(day.dryers_available, 1)
+        self.staff = max(day.staff_on_duty, 1)
+        self.machines: list[Busy] = []
+        self.dryer_busy: list[Busy] = []
+        self.hands: list[Busy] = []
 
-def simulate(
-    entries: list[ScheduledOrder], now: datetime, day_ops: DayOpsLookup, rates: WorkRates
-) -> list[ScheduledOrder]:
-    """List scheduling: bagikan pekerjaan sesuai urutan LST ke mesin dan petugas paralel."""
-    day = day_ops(local_date(now))
-    # Waktu kosong tiap sumber daya, jam kerja dari sekarang. -inf = sudah kosong sejak tadi,
-    # supaya pesanan yang mulai sebelum sekarang bisa dihitung dari waktu mulainya.
-    washers = [-math.inf] * max(day.washers_available, 1)
-    dryers = [-math.inf] * max(day.dryers_available, 1)
-    staff = [-math.inf] * max(day.staff_on_duty, 1)
+    def add(self, load: Workload, spent: float) -> None:
+        """Pesanan yang sudah berjalan `spent` jam kerja."""
+        if load.washers_used:
+            self.machines.append(Busy(load.wash_hours - spent, load.washers_used))
+            if load.dryers_used:
+                self.dryer_busy.append(Busy(load.machine_hours - spent, load.dryers_used))
+        else:
+            self.hands.append(Busy(load.hours - spent, 1))
 
-    out: list[ScheduledOrder] = []
-    for entry in entries:
-        release = 0.0
-        begun = started_at(entry.order) if entry.started else None
-        if begun is not None:
-            release = -work_hours_between(begun, now, day_ops)
-        parts = entry.parts
-        first = math.inf
-        machine_done = release
-        for load in range(parts.wash_loads):
-            start, done = _take(washers, release, rates.wash_minutes_per_load)
-            first = min(first, start)
-            if load < parts.dry_loads:
-                _, done = _take(dryers, done, rates.dry_minutes_per_load)
-            machine_done = max(machine_done, done)
+    def reserve(self, load: Workload, start: float) -> None:
+        """Pesanan menunggu yang akan mulai `start` jam lagi memakai mesin/petugasnya."""
+        self.add(load, -start)
 
-        ready = machine_done
-        helpers = 0
-        if parts.hand_minutes > 0:
-            # Mulai saat cucian siap dan ada petugas kosong; semua petugas yang kosong pada saat
-            # itu ikut membantu.
-            start = max(machine_done, min(staff))
-            free = [i for i, t in enumerate(staff) if t <= start]
-            ready = start + parts.hand_time(len(free)) / 60
-            for i in free:
-                staff[i] = ready
-            first = min(first, start)
-            helpers = len(free)
-        if first == math.inf:
-            first = release
-
-        # Pesanan yang sudah berjalan lebih lama dari taksiran dianggap siap sekarang.
-        ready = max(ready, 0.0)
-        late = None
-        if entry.order.promised_ready_at is not None:
-            late = max(0.0, ready - hours_until(entry.order.promised_ready_at, now, day_ops))
-        forecast = Forecast(
-            start=round(first, 2),
-            ready=round(ready, 2),
-            staff=helpers,
-            start_at=_at(now, first, day_ops),
-            ready_at=_at(now, ready, day_ops),
-            late_hours=None if late is None else round(late, 2),
-        )
-        out.append(replace(entry, forecast=forecast))
-    return out
-
-
-def forecast_fields(entry: ScheduledOrder) -> dict[str, object]:
-    """Kolom est_* untuk respons API."""
-    f = entry.forecast
-    if f is None:
-        return {
-            "est_start_at": None,
-            "est_ready_at": None,
-            "est_late_hours": None,
-            "est_staff": None,
-        }
-    return {
-        "est_start_at": f.start_at,
-        "est_ready_at": f.ready_at,
-        "est_late_hours": f.late_hours,
-        "est_staff": f.staff,
-    }
+    def wait(self, load: Workload) -> tuple[float, str | None]:
+        """Jam kerja sampai pesanan baru bisa mulai, dan apa yang ditunggu."""
+        if load.washers_used:
+            wait = free_after(self.machines, self.washers, load.washers_used)
+            if load.dryers_used:
+                # Pengering baru dipakai setelah cucinya selesai.
+                dryer = free_after(self.dryer_busy, self.dryers, load.dryers_used)
+                wait = max(wait, dryer - load.wash_hours)
+            return wait, "mesin" if wait > 0 else None
+        if load.hours > 0:
+            wait = free_after(self.hands, self.staff, 1)
+            return wait, "petugas" if wait > 0 else None
+        return 0.0, None
 
 
 def schedule(
@@ -331,22 +341,104 @@ def schedule(
     rates: WorkRates,
     item_work: Mapping[str, ItemWork] | None = None,
 ) -> list[ScheduledOrder]:
-    entries = sorted(
-        (schedule_order(o, now, day_ops, rates, item_work) for o in orders),
-        key=ScheduledOrder.rank,
+    """Urutkan dengan LST murni; waktu tunggu mesin/petugas hanya dilaporkan sebagai peringatan.
+
+    Waktu tunggu tiap pesanan menunggu memperhitungkan pesanan yang sedang diproses dan pesanan
+    di atasnya dalam antrean: dua cucian 21 kg Express sama-sama butuh ketiga pengering, jadi yang
+    kedua baru bisa mulai setelah tahap mesin yang pertama selesai.
+    """
+    day = day_ops(local_date(now))
+    in_use = InUse(day)
+    loads: dict[int, Workload] = {}
+    entries: list[ScheduledOrder] = []
+
+    for order in orders:
+        load = workload(order.items, day, rates, item_work)
+        loads[id(order)] = load
+        if order.status != OrderStatus.PROCESSING:
+            entries.append(_entry(order, load, now, day_ops))
+            continue
+        begun = started_at(order)
+        spent = work_hours_between(begun, now, day_ops) if begun is not None else 0.0
+        in_use.add(load, spent)
+        target = add_work_hours(begun, load.hours, day_ops) if begun is not None else None
+        entries.append(replace(_entry(order, load, now, day_ops), target_done_at=target))
+
+    entries.sort(key=ScheduledOrder.rank)
+    out: list[ScheduledOrder] = []
+    for entry in entries:
+        if not entry.started:
+            load = loads[id(entry.order)]
+            wait, what = in_use.wait(load)
+            in_use.reserve(load, wait)
+            entry = replace(entry, wait_hours=round(wait, 2), wait_for=what)
+        out.append(entry)
+    return out
+
+
+def wait_for_new_order(
+    db: Session, items: Iterable[ItemLike], promise_hours: float, now: datetime | None = None
+) -> tuple[Workload, float, str | None]:
+    """Lama kerja pesanan baru dan waktu tunggunya bila diterima sekarang.
+
+    Pesanan baru masuk antrean di belakang pesanan yang slack-nya tidak lebih besar, jadi mesin
+    yang akan dipakai pesanan-pesanan itu ikut dihitung.
+    """
+    now = now or utcnow()
+    config = load_app_config(db)
+    day_ops = day_ops_lookup(db, config)
+    day = day_ops(local_date(now))
+    work = load_item_work(db)
+    load = workload(items, day, config.work_rates, work)
+    slack = promise_hours - load.hours
+    in_use = InUse(day)
+    for entry in schedule(_active(db), now, day_ops, config.work_rates, work):
+        if entry.started:
+            begun = started_at(entry.order)
+            spent = work_hours_between(begun, now, day_ops) if begun is not None else 0.0
+            in_use.add(workload(entry.order.items, day, config.work_rates, work), spent)
+        # Slack di antrean sudah dibulatkan 2 desimal, jadi dibandingkan dengan pembulatan sama.
+        elif entry.slack_hours is not None and entry.slack_hours <= round(slack, 2):
+            in_use.reserve(
+                workload(entry.order.items, day, config.work_rates, work), entry.wait_hours
+            )
+    return (load, *in_use.wait(load))
+
+
+def _entry(
+    order: Order,
+    load: Workload,
+    now: datetime,
+    day_ops: DayOpsLookup,
+) -> ScheduledOrder:
+    slack = latest_start = None
+    if order.promised_ready_at is not None:
+        slack = hours_until(order.promised_ready_at, now, day_ops) - load.hours
+        latest_start = subtract_work_hours(order.promised_ready_at, load.hours, day_ops)
+    return ScheduledOrder(
+        order,
+        round(load.hours, 2),
+        None if slack is None else round(slack, 2),
+        latest_start,
     )
-    return simulate(entries, now, day_ops, rates)
 
 
 def active_schedule(db: Session, now: datetime | None = None) -> list[ScheduledOrder]:
     now = now or utcnow()
     config = load_app_config(db)
-    orders = db.scalars(
-        select(Order)
-        .where(Order.status.in_(ACTIVE_STATUSES))
-        .options(selectinload(Order.items), selectinload(Order.history))
+    return schedule(
+        _active(db), now, day_ops_lookup(db, config), config.work_rates, load_item_work(db)
     )
-    return schedule(orders, now, day_ops_lookup(db, config), config.work_rates, load_item_work(db))
+
+
+def _active(db: Session) -> list[Order]:
+    return list(
+        db.scalars(
+            select(Order)
+            .where(Order.status.in_(ACTIVE_STATUSES))
+            .options(selectinload(Order.items), selectinload(Order.history))
+        )
+    )
 
 
 def active_orders(db: Session, now: datetime | None = None) -> list[Order]:

@@ -31,11 +31,11 @@ def test_whole_price_list_is_seeded(db: Session) -> None:
     [
         (5, 0, 45_000, 1),
         (7, 0, 45_000, 1),
-        (7.2, 1, 55_000, 1),  # tambahan dibulatkan ke atas per kg (asumsi)
-        (8, 1, 55_000, 1),
-        (9, 2, 65_000, 2),  # di atas 8 kg tidak dihitung load kedua untuk harga
+        (7.2, 1, 55_000, 2),  # tambahan dibulatkan ke atas per kg (asumsi)
+        (8, 1, 55_000, 2),
+        (9, 2, 65_000, 2),  # load kedua (mesin 7 kg) tidak menambah harga
         (12, 5, 95_000, 2),  # contoh di Gedklin.md
-        (16, 9, 135_000, 2),
+        (14, 7, 115_000, 2),
         (16.5, 10, 145_000, 3),
     ],
 )

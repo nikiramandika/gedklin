@@ -45,7 +45,7 @@ def test_create_order_with_items_prices_and_promise(
         (i["catalog_code"], i["machine_loads"], i["extra_kg"], i["is_express"])
         for i in order["items"]
     ] == [
-        ("CKS", 1, 1, True),
+        ("CKS", 2, 1, True),
         ("KEMEJA_PANJANG", None, None, False),
     ]
     assert order["customer"]["phone_wa"] == "6281234567890"
@@ -64,6 +64,27 @@ def test_quote_endpoint_and_validation(client: TestClient, cashier: dict) -> Non
     express_c = {"is_express": True, "items": [{"catalog_code": "C", "weight_kg": 5}]}
     res = client.post("/orders/quote", json=express_c, headers=cashier)
     assert res.status_code == 422 and "Express hanya" in res.json()["detail"]
+
+    # CKS Express janji 4 jam. Mesin 7 kg, 3 pengering: 21 kg = 3 load = 1 putaran (2 jam)
+    # + setrika 21 x 60/7 = 180/2 menit = 3 jam 30 menit.
+    express_cks = {"is_express": True, "items": [{"catalog_code": "CKS", "weight_kg": 21}]}
+    assert client.post("/orders/quote", json=express_cks, headers=cashier).status_code == 200
+    # 24 kg = 4 load: cuci sekaligus (45 menit), pengering hanya 3 -> 2 putaran kering (150 menit)
+    # + setrika 24 x 60/7 / 2 = ±103 menit = 4 jam 58 menit.
+    express_cks["items"][0]["weight_kg"] = 24
+    res = client.post("/orders/quote", json=express_cks, headers=cashier)
+    assert res.status_code == 422, res.text
+    assert "4 jam 58 menit" in res.json()["detail"]
+    assert "maksimal 21 kg" in res.json()["detail"]
+    # CKL Express janji 3 jam: paling berat 14 kg (2 jam + lipat 14 x 60/7 / 2 = 60 menit).
+    express_ckl = {"is_express": True, "items": [{"catalog_code": "CKL", "weight_kg": 24}]}
+    res = client.post("/orders/quote", json=express_ckl, headers=cashier)
+    assert res.status_code == 422 and "maksimal 14 kg" in res.json()["detail"]
+    express_ckl["items"][0]["weight_kg"] = 14
+    assert client.post("/orders/quote", json=express_ckl, headers=cashier).status_code == 200
+    express_ckl["is_express"] = False
+    express_ckl["items"][0]["weight_kg"] = 40
+    assert client.post("/orders/quote", json=express_ckl, headers=cashier).status_code == 200
 
     body["items"] = [{"catalog_code": "CKS"}]
     res = client.post("/orders/quote", json=body, headers=cashier)
@@ -374,3 +395,42 @@ def test_turning_whatsapp_on_requires_mobile_number(client: TestClient, cashier:
         f"/customers/{order['customer']['id']}", json={"has_whatsapp": True}, headers=cashier
     )
     assert res.status_code == 422
+
+
+def test_quote_warns_when_express_must_wait_for_machines(client: TestClient, cashier: dict) -> None:
+    express = {"is_express": True, "items": [{"catalog_code": "CKL", "weight_kg": 5}]}
+    assert client.post("/orders/quote", json=express, headers=cashier).json()["warning"] is None
+    # Tiga cucian sedang diproses: ketiga pengering terpakai sampai tahap mesinnya selesai.
+    for phone in ("081111111111", "082222222222", "083333333333"):
+        order = new_order(client, cashier, customer_phone=phone)
+        advance(client, cashier, order["id"], "PROCESSING")
+    res = client.post("/orders/quote", json=express, headers=cashier)
+    assert res.status_code == 200, res.text
+    warning = res.json()["warning"]
+    # Pengering kosong 2 jam lagi; cucian baru masuk pengering setelah dicuci 45 menit.
+    assert warning and "baru bisa mulai ±1 jam 15 menit" in warning and "bisa telat" in warning
+    # Reguler masih longgar: tidak perlu peringatan.
+    express["is_express"] = False
+    assert client.post("/orders/quote", json=express, headers=cashier).json()["warning"] is None
+    # Antrean menampilkan target selesai pesanan yang sedang diproses.
+    queue = client.get("/orders/queue", headers=cashier).json()
+    assert all(o["target_done_at"] for o in queue if o["status"] == "PROCESSING")
+
+
+def test_second_express_warns_even_before_first_is_processed(
+    client: TestClient, cashier: dict
+) -> None:
+    # Satu cucian CKS 21 kg Express (3 load) memakai ketiga pengering selama tahap mesin 2 jam.
+    express = {"is_express": True, "items": [{"catalog_code": "CKS", "weight_kg": 21}]}
+    assert client.post("/orders/quote", json=express, headers=cashier).json()["warning"] is None
+    new_order(client, cashier, **express)
+    # Yang pertama belum diproses, tapi sudah antre lebih dulu: yang kedua harus menunggu.
+    res = client.post("/orders/quote", json=express, headers=cashier)
+    warning = res.json()["warning"]
+    # Pengering kosong 2 jam lagi; cucian baru masuk pengering setelah dicuci 45 menit.
+    assert warning and "baru bisa mulai ±1 jam 15 menit" in warning and "bisa telat" in warning
+    order = new_order(client, cashier, customer_phone="082222222222", **express)
+    # Urutan tetap LST, tapi antrean memberi tahu yang kedua harus menunggu mesin.
+    queue = client.get("/orders/queue", headers=cashier).json()
+    second = next(o for o in queue if o["id"] == order["id"])
+    assert (second["wait_hours"], second["wait_for"]) == (1.25, "mesin")

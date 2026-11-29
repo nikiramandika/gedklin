@@ -35,11 +35,11 @@ export function codeFromName(name: string): string {
 
 // Satuan untuk "lama kerja per ...", sama dengan ItemWork di app/services/queue.py.
 export const WORK_UNIT: Record<CatalogUnit, string> = {
-  // Kiloan per putaran mesin (7 kg); load pesanan dibagi ke mesin yang tersedia.
+  // Kiloan dan per load dihitung per putaran mesin; load pesanan dibagi ke mesin yang tersedia.
   KILOAN_7KG: "putaran",
   KG: "kg",
   PCS: "pcs",
-  LOAD: "load",
+  LOAD: "putaran",
 };
 
 // Kiloan dan per load dihitung dari muatan mesin, setrika per kg dari tarif setrika. Selain itu

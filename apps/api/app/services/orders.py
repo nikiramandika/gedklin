@@ -4,7 +4,7 @@ import logging
 import re
 import secrets
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select, update
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import utcnow
 from app.models import (
+    CatalogGroup,
     Customer,
     Notification,
     NotificationType,
@@ -23,11 +24,18 @@ from app.models import (
     PaymentMethod,
     User,
 )
-from app.services import pricing
+from app.services import pricing, queue
 from app.services.activity import log_activity
 from app.services.app_settings import AppConfig, day_ops_lookup, load_app_config, load_promises
 from app.services.notifications import describe_item, format_rupiah
-from app.services.operations import DayOpsLookup, Promise, promise_deadline, promised_hours
+from app.services.operations import (
+    DayOpsLookup,
+    Promise,
+    local_date,
+    machine_loads,
+    promise_deadline,
+    promised_hours,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +174,7 @@ def quote_order(
 ) -> pricing.Quote:
     config = load_app_config(db)
     try:
-        return pricing.quote(
+        quote = pricing.quote(
             db,
             items,
             is_express=is_express,
@@ -175,6 +183,65 @@ def quote_order(
         )
     except pricing.PricingError as exc:
         raise OrderError(str(exc)) from exc
+    if is_express:
+        check_express_fits(db, quote, config)
+    return quote
+
+
+def _duration(hours: float) -> str:
+    minutes = round(hours * 60)
+    h, m = divmod(minutes, 60)
+    return (
+        " ".join(p for p in (f"{h} jam" if h else "", f"{m} menit" if m else "") if p) or "0 menit"
+    )
+
+
+def check_express_fits(db: Session, quote: pricing.Quote, config: AppConfig) -> None:
+    """Tolak Express yang lama kerjanya melebihi janji, mis. CKL 24 kg dalam 3 jam."""
+    janji = promised_hours(quote.items, load_promises(db), config.default_promise_hours)
+    day = day_ops_lookup(db, config)(local_date(utcnow()))
+    work = queue.load_item_work(db)
+
+    def need(items: Sequence[pricing.PricedItem]) -> float:
+        return queue.processing_hours(items, day, config.work_rates, work)
+
+    if need(quote.items) <= janji + 1e-9:
+        return
+    message = (
+        f"Express tidak sempat: cucian ini butuh ±{_duration(need(quote.items))} kerja, "
+        f"janji Express {janji:g} jam."
+    )
+    kiloan = [i for i in quote.items if i.is_express and i.group == CatalogGroup.KILOAN]
+    if len(kiloan) == 1:
+        # Berat terbesar (kg bulat) yang masih sempat, item lain tetap.
+        target, others = kiloan[0], [i for i in quote.items if i is not kiloan[0]]
+        max_kg = 0
+        for kg in range(int(target.weight_kg or 0), 0, -1):
+            loads = machine_loads(kg, config.machine_capacity_kg)
+            trial = replace(target, weight_kg=float(kg), machine_loads=loads)
+            if need([trial, *others]) <= janji + 1e-9:
+                max_kg = kg
+                break
+        if max_kg:
+            message += f" Express {target.name} maksimal {max_kg} kg."
+    raise OrderError(message + " Kurangi berat atau pakai Reguler.")
+
+
+def express_warning(db: Session, quote: pricing.Quote) -> str | None:
+    """Peringatan bila Express sempat saat mesin kosong, tapi mesin/petugas sedang dipakai."""
+    if not quote.is_express:
+        return None
+    config = load_app_config(db)
+    janji = promised_hours(quote.items, load_promises(db), config.default_promise_hours)
+    load, wait, what = queue.wait_for_new_order(db, quote.items, janji)
+    late = wait + load.hours - janji
+    if wait <= 0 or late <= 1e-9:
+        return None
+    return (
+        f"{(what or 'mesin').capitalize()} sudah terpakai pesanan lain yang sedang diproses atau "
+        f"lebih dulu antre: cucian ini baru bisa mulai ±{_duration(wait)} lagi, jadi Express bisa "
+        f"telat ±{_duration(late)}. Beri tahu pelanggan atau pakai Reguler."
+    )
 
 
 def create_order(

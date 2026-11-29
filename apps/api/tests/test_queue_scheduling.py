@@ -11,7 +11,6 @@ RATES = WorkRates(
     wash_minutes_per_load=60,
     dry_minutes_per_load=60,
     iron_minutes_per_kg=10,
-    iron_minutes_per_pcs=5,
 )
 # Selasa 20/10/2026 09.00 WIB.
 NOW = datetime(2026, 10, 20, 2, 0, tzinfo=UTC)
@@ -45,7 +44,13 @@ class FakeOrder:
     status: OrderStatus = OrderStatus.RECEIVED
     received_at: datetime = NOW - timedelta(hours=1)
     id: int = field(default_factory=lambda: next(_ids))
-    history: list[object] = field(default_factory=list)
+    history: list["History"] = field(default_factory=list)
+
+
+@dataclass
+class History:
+    to_status: OrderStatus
+    changed_at: datetime
 
 
 def codes(orders: list[FakeOrder]) -> list[str]:
@@ -57,11 +62,9 @@ def test_processing_hours_from_weight_loads_and_ironing() -> None:
     assert processing_hours([kiloan("CKL", 20)], DEFAULT_DAY_OPS, RATES) == 2
     # 10 kg CKS = 2 load + setrika 10 kg x 10 menit dibagi 2 petugas = 50 menit.
     assert processing_hours([kiloan("CKS", 10)], DEFAULT_DAY_OPS, RATES) == pytest.approx(170 / 60)
-    # Cuci saja tanpa pengering; satuan disetrika per pcs.
+    # Cuci saja tanpa pengering. Satuan tanpa lama kerja di katalog tidak punya taksiran.
     assert processing_hours([kiloan("C", 5)], DEFAULT_DAY_OPS, RATES) == 1
-    assert processing_hours([Item("SATUAN", qty_pcs=4)], DEFAULT_DAY_OPS, RATES) == pytest.approx(
-        10 / 60
-    )
+    assert processing_hours([Item("SATUAN", qty_pcs=4)], DEFAULT_DAY_OPS, RATES) == 0
 
 
 def test_fewer_machines_make_heavy_orders_take_longer() -> None:
@@ -152,7 +155,10 @@ def test_catalog_work_minutes_are_used_as_is() -> None:
     # Lama kerja katalog x jumlah, tidak dibagi ke petugas.
     assert processing_hours([bedcover], DEFAULT_DAY_OPS, RATES, work) == 5
     assert processing_hours([gordyn], DEFAULT_DAY_OPS, RATES, work) == 2
-    assert processing_hours([sprei], DEFAULT_DAY_OPS, RATES, work) == 3
+    # Per load dihitung per putaran: 2 load di 4 mesin = 1 putaran (cuci 60 + kering 30 menit).
+    assert processing_hours([sprei], DEFAULT_DAY_OPS, RATES, work) == 1.5
+    # 1 mesin cuci: 2 putaran cuci (2 x 60), keringnya tetap 1 putaran di 3 pengering (30).
+    assert processing_hours([sprei], DayOps(washers_available=1), RATES, work) == 2.5
     assert processing_hours([boneka], DEFAULT_DAY_OPS, RATES, work) == 1
     assert processing_hours([boneka], DayOps(staff_on_duty=4), RATES, work) == 1
     # Item kiloan tanpa lama kerja sendiri tetap dihitung dari mesin, lalu dijumlah.
@@ -169,89 +175,139 @@ def test_kiloan_counts_machine_rounds_and_per_order_is_fixed() -> None:
     def ckl(kg: float) -> Item:
         return Item("CKL", weight_kg=kg, machine_loads=max(1, -(-int(kg) // 8)), catalog_code="CKL")
 
-    # 4 mesin: sampai 4 load selesai dalam 1 putaran (3 jam), 5 load butuh 2 putaran.
-    assert processing_hours([ckl(4)], DEFAULT_DAY_OPS, RATES, work) == 3
-    assert processing_hours([ckl(24)], DEFAULT_DAY_OPS, RATES, work) == 3
-    assert processing_hours([ckl(40)], DEFAULT_DAY_OPS, RATES, work) == 6
-    # Mesin tinggal 2: 3 load jadi 2 putaran.
-    assert processing_hours([ckl(24)], DayOps(washers_available=2), RATES, work) == 6
+    # Data mitra: CKL 3 jam per 7 kg = mesin 2 jam + lipat 7 kg 1 jam (7 kg per jam).
+    mitra = MITRA
+    one_staff = DayOps(staff_on_duty=1)
+    assert processing_hours([ckl(7)], one_staff, mitra, work) == 3
+    # 2 petugas berbagi lipat: 2 jam + 60/2 menit.
+    assert processing_hours([ckl(7)], DEFAULT_DAY_OPS, mitra, work) == 2.5
+    # 24 kg = 3 load, 1 putaran (2 jam) + lipat 24 x 60/7 menit dibagi 2 petugas.
+    assert processing_hours([ckl(24)], DEFAULT_DAY_OPS, mitra, work) == pytest.approx(
+        (120 + 24 * 60 / 7 / 2) / 60
+    )
+    # 40 kg = 5 load: 2 putaran cuci (2 x 45) + 2 putaran kering (2 x 75) + lipat 40 x 60/7 / 2.
+    assert processing_hours([ckl(40)], DEFAULT_DAY_OPS, mitra, work) == pytest.approx(
+        (240 + 40 * 60 / 7 / 2) / 60
+    )
+    # Mesin cuci tinggal 2: 3 load jadi 2 putaran cuci, keringnya tetap 1 putaran.
+    two_washers = DayOps(washers_available=2)
+    assert processing_hours([ckl(24)], two_washers, mitra, work) == pytest.approx(
+        (165 + 24 * 60 / 7 / 2) / 60
+    )
+    # Cuci + Kering tanpa kerja tangan: murni per putaran.
+    ck = {"CK": ItemWork(CatalogUnit.KILOAN_7KG, 120)}
+    ck24 = Item("CK", weight_kg=24, machine_loads=3, catalog_code="CK")
+    assert processing_hours([ck24], DEFAULT_DAY_OPS, mitra, ck) == 2
     # Gordyn 2 hari kerja (18 jam) per pesanan, berapa pun beratnya.
     for kg in (2, 9):
         gordyn = Item("CKL", weight_kg=kg, catalog_code="GORDYN")
         assert processing_hours([gordyn], DEFAULT_DAY_OPS, RATES, work) == 18
 
 
-# ---------- Simulasi mesin dan petugas paralel ----------
+# ---------- Mesin bersama dan kapasitas yang sedang dipakai ----------
 
-FAR = NOW + timedelta(days=5)
-
-
-def test_single_order_forecast_matches_processing_time() -> None:
-    (entry,) = schedule([FakeOrder("A", [kiloan("CKS", 10)], FAR)], NOW, always(), RATES)
-    assert entry.forecast is not None
-    assert entry.forecast.start == 0
-    assert entry.forecast.ready == pytest.approx(entry.processing_hours, abs=0.01)
-    assert entry.forecast.staff == 2
-
-
-def test_orders_share_machines_and_wait_their_turn() -> None:
-    # 5 pesanan 1 load, 4 mesin cuci dan 3 pengering: load ke-5 menunggu mesin cuci, load ke-4
-    # dan ke-5 menunggu pengering. Tiap pesanan sendirian butuh 2 jam.
-    orders = [FakeOrder(f"P{i}", [kiloan("CKL", 8)], FAR + timedelta(hours=i)) for i in range(5)]
-    entries = schedule(orders, NOW, always(), RATES)
-    assert [e.processing_hours for e in entries] == [2.0] * 5
-    assert [e.forecast.ready for e in entries] == [2, 2, 2, 3, 3]
-    assert [e.forecast.start for e in entries] == [0, 0, 0, 0, 1]
+# Data mitra: cuci 45 menit + kering 75 menit, setrika 7 kg per jam.
+MITRA = replace(
+    RATES,
+    wash_minutes_per_load=45,
+    dry_minutes_per_load=75,
+    iron_minutes_per_kg=60 / 7,
+)
+WORK = {
+    "C": ItemWork(CatalogUnit.KILOAN_7KG, 45),
+    "CK": ItemWork(CatalogUnit.KILOAN_7KG, 120),
+    "CKL": ItemWork(CatalogUnit.KILOAN_7KG, 180),
+    "CKS": ItemWork(CatalogUnit.KILOAN_7KG, 180),
+    "KEMEJA": ItemWork(CatalogUnit.PCS, 60),
+}
 
 
-def test_staff_work_in_parallel_when_one_is_busy() -> None:
-    # Setrika saja 12 kg = 120 menit untuk satu petugas: dua petugas bersama, 1 jam.
-    ironing = Item("S", weight_kg=12)
-    urgent = FakeOrder("SETRIKA", [ironing], NOW + timedelta(hours=3))
-    # CKS: setrika baru bisa mulai setelah cuci-kering 2 jam. Saat itu kedua petugas kosong.
-    cks = FakeOrder("CKS", [kiloan("CKS", 6)], FAR)
-    entries = schedule([cks, urgent], NOW, always(), RATES)
-    by_code = {e.order.code: e.forecast for e in entries}
-    assert by_code["SETRIKA"].ready == 1 and by_code["SETRIKA"].staff == 2
-    assert by_code["CKS"].start == 0 and by_code["CKS"].ready == 2.5
-
-    # Pesanan setrika kedua menunggu kedua petugas kosong lagi (jam 1).
-    staff_busy = [urgent, FakeOrder("S2", [ironing], NOW + timedelta(hours=4))]
-    s1, s2 = schedule(staff_busy, NOW, always(), RATES)
-    assert (s1.forecast.ready, s2.forecast.start, s2.forecast.ready) == (1, 1, 2)
+def item(code: str, kg: float = 0, pcs: int | None = None) -> Item:
+    if pcs is not None:
+        return Item("SATUAN", qty_pcs=pcs, catalog_code=code)
+    return Item(code, weight_kg=kg, machine_loads=max(1, -(-int(kg) // 8)), catalog_code=code)
 
 
-def test_forecast_flags_late_even_when_slack_looks_fine() -> None:
-    # Sendirian tiap pesanan punya slack 1 jam, tapi pesanan kelima harus antre mesin.
-    orders = [FakeOrder(f"P{i}", [kiloan("CKL", 8)], NOW + timedelta(hours=3)) for i in range(5)]
-    entries = schedule(orders, NOW, always(), RATES)
-    assert all(e.slack_hours == 1 for e in entries)
-    assert [e.forecast.late_hours for e in entries] == [0, 0, 0, 0, 0]
-    tight = [FakeOrder(f"T{i}", [kiloan("CKL", 8)], NOW + timedelta(hours=2)) for i in range(5)]
-    late = [e.forecast.late_hours for e in schedule(tight, NOW, always(), RATES)]
-    assert late == [0, 0, 0, 1, 1]
+def test_dryers_limit_loads_per_round() -> None:
+    # 4 load CK: dicuci sekaligus di 4 mesin (45 menit), lalu 3 pengering -> 2 putaran kering
+    # (2 x 75 menit). Cuci saja (C) tidak butuh pengering.
+    ck = Item("CK", weight_kg=28, machine_loads=4, catalog_code="CK")
+    assert processing_hours([ck], DEFAULT_DAY_OPS, MITRA, WORK) == 3.25
+    c = Item("C", weight_kg=28, machine_loads=4, catalog_code="C")
+    assert processing_hours([c], DEFAULT_DAY_OPS, MITRA, WORK) == 0.75
 
 
-@dataclass
-class History:
-    to_status: OrderStatus
-    changed_at: datetime
+def test_kiloan_items_in_one_order_share_machines() -> None:
+    # CKL 7 kg + CKS 7 kg = 2 load, 1 putaran (2 jam) + lipat & setrika (60 + 60) / 2 petugas.
+    both = [item("CKL", 7), item("CKS", 7)]
+    assert processing_hours(both, DEFAULT_DAY_OPS, MITRA, WORK) == 3
+    # Cuci 40 kg (5 load x 45 menit) + CK 7 kg (1 load x 120 menit) di 4 mesin: putaran pertama
+    # selama load terlama (120), putaran kedua sisa 2 load cuci (45).
+    mixed = [item("C", 40), item("CK", 7)]
+    assert processing_hours(mixed, DEFAULT_DAY_OPS, MITRA, WORK) == pytest.approx(165 / 60)
 
 
-def test_started_order_counts_time_already_spent() -> None:
-    started = FakeOrder(
-        "JALAN",
-        [kiloan("CKL", 8)],
-        FAR,
+def started(code: str, items: list[Item], minutes_ago: float) -> FakeOrder:
+    return FakeOrder(
+        code,
+        items,
+        NOW + timedelta(hours=40),
         status=OrderStatus.PROCESSING,
-        history=[History(OrderStatus.PROCESSING, NOW - timedelta(minutes=30))],
+        history=[History(OrderStatus.PROCESSING, NOW - timedelta(minutes=minutes_ago))],
     )
-    (entry,) = schedule([started], NOW, always(), RATES)
-    # Sudah jalan setengah jam dari 2 jam: sisa 1,5 jam.
-    assert entry.forecast.start == -0.5
-    assert entry.forecast.ready == 1.5
-    assert entry.forecast.ready_at == NOW + timedelta(hours=1, minutes=30)
-    # Mulai sebelum toko buka (07.30): hanya jam kerja sejak 08.00 yang terhitung.
-    early = replace(started, history=[History(OrderStatus.PROCESSING, NOW - timedelta(hours=1.5))])
-    (entry,) = schedule([early], NOW, always(), RATES)
-    assert entry.forecast.start == -1
+
+
+def test_waiting_order_waits_for_machines_in_use() -> None:
+    new = FakeOrder("BARU", [item("CKL", 7)], NOW + timedelta(hours=3))
+    (alone,) = schedule([new], NOW, always(), MITRA, WORK)
+    # Mesin kosong: 3 jam - 2,5 jam kerja.
+    assert (alone.wait_hours, alone.wait_for, alone.slack_hours) == (0, None, 0.5)
+
+    # Empat pesanan mulai 30 menit lalu: mesin cuci kosong 15 menit lagi (cuci 45 menit), tapi
+    # ketiga pengering baru kosong 1,5 jam lagi; cucian baru masuk pengering setelah dicuci 45
+    # menit, jadi harus menunggu 1,5 - 0,75 = 0,75 jam.
+    busy = [started(f"P{i}", [item("CKL", 7)], 30) for i in range(4)]
+    entries = schedule([new, *busy], NOW, always(), MITRA, WORK)
+    waiting = entries[-1]
+    assert waiting.order.code == "BARU"
+    # Target selesai pesanan yang sedang diproses: mulai 08.30 + 2,5 jam kerja = 11.00.
+    assert entries[0].target_done_at == NOW + timedelta(hours=2)
+    assert (waiting.wait_hours, waiting.wait_for) == (0.75, "mesin")
+    # Slack tetap LST murni; waktu tunggu 0,75 jam > slack 0,5 jam berarti bisa telat ±0,25 jam.
+    assert waiting.slack_hours == 0.5
+    # Batas mulai tetap janji - lama kerja.
+    assert waiting.latest_start_at == alone.latest_start_at
+
+    # Tiga pesanan: masih ada 1 mesin cuci kosong, tapi ketiga pengering terpakai.
+    entries = schedule([new, *busy[:3]], NOW, always(), MITRA, WORK)
+    assert (entries[-1].wait_hours, entries[-1].wait_for) == (0.75, "mesin")
+    # Dua pesanan: mesin cuci dan pengering masih ada yang kosong, tidak perlu menunggu.
+    entries = schedule([new, *busy[:2]], NOW, always(), MITRA, WORK)
+    assert entries[-1].wait_hours == 0
+
+    # Tahap mesin pesanan yang mulai kemarin sudah selesai, mesinnya dianggap kosong.
+    done = [started(f"L{i}", [item("CKL", 7)], 24 * 60) for i in range(4)]
+    assert schedule([new, *done], NOW, always(), MITRA, WORK)[-1].wait_hours == 0
+
+
+def test_waiting_for_machines_does_not_change_order() -> None:
+    # Kiloan yang mesinnya penuh tidak menyalip kemeja yang bisa langsung dikerjakan.
+    busy = [started(f"P{i}", [item("CKL", 7)], 0) for i in range(4)]
+    ckl = FakeOrder("CKL", [item("CKL", 7)], NOW + timedelta(hours=5.5))
+    kemeja = FakeOrder("KEMEJA", [item("KEMEJA", pcs=3)], NOW + timedelta(hours=4.5))
+    entries = schedule([ckl, kemeja, *busy], NOW, always(), MITRA, WORK)
+    waiting = [e for e in entries if not e.started]
+    assert [e.order.code for e in waiting] == ["KEMEJA", "CKL"]
+    assert [(e.slack_hours, e.wait_hours) for e in waiting] == [(1.5, 0), (3, 1.25)]
+
+
+def test_order_without_machine_waits_for_staff() -> None:
+    # Janji 17.00: sisa 8 jam kerja.
+    kemeja = FakeOrder("KEMEJA", [item("KEMEJA", pcs=1)], NOW + timedelta(hours=8))
+    # Dua petugas masing-masing mengerjakan 2 kemeja (2 jam) yang baru dimulai.
+    staff_busy = [started(f"S{i}", [item("KEMEJA", pcs=2)], 0) for i in range(2)]
+    entry = schedule([kemeja, *staff_busy], NOW, always(), MITRA, WORK)[-1]
+    assert (entry.wait_hours, entry.wait_for, entry.slack_hours) == (2, "petugas", 7)
+    # Cucian kiloan yang sedang diproses memakai mesin, bukan menahan petugas satuan.
+    machine_busy = [started("K", [item("CKL", 30)], 0)]
+    assert schedule([kemeja, *machine_busy], NOW, always(), MITRA, WORK)[-1].wait_hours == 0

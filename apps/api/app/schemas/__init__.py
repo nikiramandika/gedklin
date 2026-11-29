@@ -143,7 +143,6 @@ class AppSettingsOut(BaseModel):
     wash_minutes_per_load: float
     dry_minutes_per_load: float
     iron_minutes_per_kg: float
-    iron_minutes_per_pcs: float
 
 
 class AppSettingsIn(BaseModel):
@@ -165,7 +164,6 @@ class AppSettingsIn(BaseModel):
     wash_minutes_per_load: float | None = Field(default=None, gt=0, le=600)
     dry_minutes_per_load: float | None = Field(default=None, ge=0, le=600)
     iron_minutes_per_kg: float | None = Field(default=None, ge=0, le=120)
-    iron_minutes_per_pcs: float | None = Field(default=None, ge=0, le=120)
 
     # Dirapikan sebelum dicek panjangnya, supaya nama berisi spasi saja ditolak.
     @field_validator("outlet_name", "outlet_address", "outlet_phone", mode="before")
@@ -262,6 +260,8 @@ class QuoteOut(BaseModel):
     express_multiplier: float
     items: list[OrderItemOut]
     total: int
+    # Express bisa telat karena mesin/petugas sedang dipakai (tidak menolak pesanan).
+    warning: str | None = None
 
 
 class StatusChange(BaseModel):
@@ -310,11 +310,11 @@ class OrderOut(ORM):
     processing_hours: float | None = None
     slack_hours: float | None = None
     latest_start_at: datetime | None = None
-    # Simulasi antrean dengan mesin dan petugas paralel.
-    est_start_at: datetime | None = None
-    est_ready_at: datetime | None = None
-    est_late_hours: float | None = None
-    est_staff: int | None = None
+    # Jam kerja menunggu mesin/petugas kosong ("mesin" atau "petugas"), hanya di antrean.
+    wait_hours: float | None = None
+    wait_for: str | None = None
+    # Pesanan yang sedang diproses: mulai dikerjakan + lama kerja.
+    target_done_at: datetime | None = None
 
 
 class OrderDetailOut(OrderOut):
@@ -347,10 +347,9 @@ class WorkOrderOut(BaseModel):
     processing_hours: float
     slack_hours: float | None
     latest_start_at: datetime | None
-    est_start_at: datetime | None
-    est_ready_at: datetime | None
-    est_late_hours: float | None
-    est_staff: int | None
+    wait_hours: float
+    wait_for: str | None
+    target_done_at: datetime | None
 
 
 class WorkStatusIn(BaseModel):

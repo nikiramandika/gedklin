@@ -69,7 +69,6 @@ export interface AppSettings {
   wash_minutes_per_load: number;
   dry_minutes_per_load: number;
   iron_minutes_per_kg: number;
-  iron_minutes_per_pcs: number;
 }
 
 export interface Outlet {
@@ -103,6 +102,8 @@ export interface Quote {
   express_multiplier: number;
   items: OrderItem[];
   total: number;
+  /** Express bisa telat karena mesin/petugas sedang dipakai pesanan lain. */
+  warning?: string | null;
 }
 
 export interface StatusHistory {
@@ -141,6 +142,11 @@ export interface Order {
   slack_hours: number | null;
   /** Paling lambat mulai dikerjakan agar selesai tepat janji (janji dikurangi lama kerja). */
   latest_start_at: string | null;
+  /** Jam kerja menunggu mesin/petugas dipakai pesanan yang sedang diproses. */
+  wait_hours?: number | null;
+  wait_for?: "mesin" | "petugas" | null;
+  /** Pesanan yang sedang diproses: mulai dikerjakan + lama kerja. */
+  target_done_at?: string | null;
 }
 
 export interface OrderDetail extends Order {
@@ -182,6 +188,11 @@ export interface WorkOrder {
   slack_hours: number | null;
   /** Paling lambat mulai dikerjakan agar selesai tepat janji (janji dikurangi lama kerja). */
   latest_start_at: string | null;
+  /** Jam kerja menunggu mesin/petugas dipakai pesanan yang sedang diproses. */
+  wait_hours?: number | null;
+  wait_for?: "mesin" | "petugas" | null;
+  /** Pesanan yang sedang diproses: mulai dikerjakan + lama kerja. */
+  target_done_at?: string | null;
 }
 
 export interface TrackingItem {
