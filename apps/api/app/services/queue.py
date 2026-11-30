@@ -41,6 +41,7 @@ from app.db import utcnow
 from app.models import ACTIVE_STATUSES, CatalogUnit, Order, OrderStatus, ServiceCatalog
 from app.services.app_settings import day_ops_lookup, load_app_config
 from app.services.operations import (
+    DEFAULT_WORK_RATES,
     DRYER_PROCESSES,
     HAND_KILOAN_PROCESSES,
     IRONING_PROCESSES,
@@ -126,9 +127,10 @@ def work_parts(
         if work is not None and _per_round(work):
             minutes = work.minutes
             if process in HAND_KILOAN_PROCESSES and work.unit == CatalogUnit.KILOAN_7KG:
-                # Lama kerja mitra per 7 kg = mesin + setrika/lipat 7 kg. Bagian mesin per
-                # putaran, setrika/lipat mengikuti berat dan dibagi ke petugas.
-                minutes = max(minutes - rates.iron_minutes(KILOAN_UNIT_KG), 0.0)
+                # Lama kerja mitra per 7 kg = mesin + setrika/lipat 7 kg dengan tarif mitra.
+                # Bagian mesin dipisah memakai tarif mitra itu (bukan tarif di pengaturan), supaya
+                # mengubah kecepatan setrika tidak ikut memendekkan putaran mesin.
+                minutes = max(minutes - DEFAULT_WORK_RATES.iron_minutes(KILOAN_UNIT_KG), 0.0)
                 iron += rates.iron_minutes(float(item.weight_kg or 0))
             loads = max(int(item.machine_loads or 0), 1)
             if process in DRYER_PROCESSES:
